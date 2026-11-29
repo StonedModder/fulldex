@@ -4037,13 +4037,29 @@ int PickGame(Folders& fo, std::vector<Launcher::Game>& games, int selected, bool
         if(SDL_GetTicks()-libraryDisplayCheck>=500 || libraryDisplayCheck==0)
         {
             libraryDisplayCheck=SDL_GetTicks();
-            const bool enabled=Launcher::ConfigValue(fo.cfg,"extra_second_artwork")=="1";
+            // (The second display is used when the artwork card is on, and also while FIRST START's
+            // questions are up: the setup belongs on the second screen of a dual-screen handheld.)
+            const bool setupUp=Launcher::Focus().dialog==30;
+            const bool enabled=Launcher::ConfigValue(fo.cfg,"extra_second_artwork")=="1"||setupUp;
             if(enabled&&!libraryDisplay)libraryDisplay=std::make_unique<AndroidSecondScreen>(true);
             else if(!enabled&&libraryDisplay)libraryDisplay.reset();
         }
         const uint64_t libraryState=libraryDisplay?libraryDisplay->State():0;
         if(libraryState & DsDisplayState::AcceptingFrames)
         {
+            if(Launcher::Focus().dialog==30&&canvas.w>0&&canvas.h>0&&!canvas.px.empty())
+            {
+                // (FIRST START: the whole launcher, its questions centred, on the second screen, so the
+                // answers are read and tapped on the display below the library rather than over it.
+                // Sent at the canvas's own size: the second screen fits it, keeping its shape.)
+                static std::vector<uint32_t> setupPx;
+                setupPx.assign(canvas.px.begin(),canvas.px.end());
+                for(auto& p:setupPx){const uint32_t a=p>>24;if(a!=255){const uint32_t r=(((p>>16)&0xFF)*a)/255,g=(((p>>8)&0xFF)*a)/255,b=((p&0xFF)*a)/255;p=0xFF000000u|(r<<16)|(g<<8)|b;}}
+                libraryDisplay->Submit(setupPx.data(),canvas.w,canvas.h);
+                libraryCardKey.clear();
+            }
+            else
+            {
             const Launcher::Game* g=selected>=0&&selected<(int)games.size()?&games[selected]:nullptr;
             const std::string key=g?g->rom+std::to_string(g->favourite)+std::to_string(g->lastPlayed):"empty";
             if(key!=libraryCardKey)
@@ -4054,7 +4070,7 @@ int PickGame(Folders& fo, std::vector<Launcher::Game>& games, int selected, bool
                 {
                     auto picture=Launcher::GamePicture(*g,320);
                     if(picture.size()==320*320)for(int y=0;y<320;y++)for(int x=0;x<320;x++)
-                        libraryCard.px[(size_t)(y+66)*640+x+160]=picture[(size_t)y*320+x]|0xFF000000;
+                        libraryCard.px[(size_t)(y+66)*640+x+160]=picture[(size_t)y*320+x]|0xFF000000u;
                     std::string title=g->name;if(title.size()>48)title=title.substr(0,47)+".";
                     libraryCard.Text(18,400,title,2,0xFFFFFFFF);
                     libraryCard.Text(18,432,g->comingSoon?(g->addRom?"ADD ROM":"COMING SOON"):g->hasSave?"SAVE FOUND":"READY TO PLAY",2,0xFFB9C9DD);
@@ -4063,6 +4079,7 @@ int PickGame(Folders& fo, std::vector<Launcher::Game>& games, int selected, bool
                 else libraryCard.Text(18,100,"CHOOSE A GAME ON THE MAIN SCREEN",2,0xFFFFFFFF);
             }
             libraryDisplay->Submit(libraryCard.px.data(),640,480);
+            }
         }
         SDL_RenderPresent(renderer);
 #ifdef SSR_IOS
