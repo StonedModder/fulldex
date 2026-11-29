@@ -5971,7 +5971,7 @@ int main(int argc, char** argv)
     std::vector<uint32_t> splitPx;
     unsigned splitDrawnVersion = ~0u;
     int splitDrawnTab = -1, splitBarFor = -1, splitTabRects[6][4] = {};
-    auto liveCompanionWanted = [&]() {return cfg.liveCompanion||cfg.companionOverlay||cfg.partyHud||cfg.statusBar||nuzlocke.Enabled()||cfg.levelCapWarn||DsDisplayState::Mode(secondDisplay.State())==4
+    auto liveCompanionWanted = [&]() {return cfg.liveCompanion||cfg.companionOverlay||cfg.partyHud||cfg.statusBar||nuzlocke.Enabled()||cfg.levelCapWarn||DsDisplayState::Mode(secondDisplay.State())==4||DsDisplayState::Mode(secondDisplay.State())==5
                                              ||(splitCompanion&&DsDisplayState::Mode(secondDisplay.State())==2);};
     // The live companion (COMPANION WINDOW, HUD, STATUS BAR): its picture from the latest read, the
     // window's tab (Battle while a battle runs, then back) and where it was drawn, for taps.
@@ -6375,6 +6375,16 @@ int main(int argc, char** argv)
     std::set<int> companionRevealed; // (POKEDEX: entries not yet seen that the player chose to show)
     bool companionDexMoves = false;  // (POKEDEX: the preview showing moves, not the entry; Enter switches)
     Canvas canvas;
+    // SECOND SCREEN MENUS (Android, SECOND SCREEN on MENUS): the pause menu, its settings pages and
+    // the Companion pages are drawn at the second display's own size and sent there, so the game
+    // stays whole on the main screen. uiSecondPx is that picture (opaque, composited over black)
+    // and uiSecondTap is the last tap on that display, mapped to the menu canvas.
+    Canvas uiSecondCanvas;
+    std::vector<uint32_t> uiSecondPx;
+    // (What was last sent to the second display, so the menu is sent when it changes rather than every
+    // frame, and the Companion's picture is not overwritten while it is what should show.)
+    std::string uiSecondSentKey;
+    int uiSecondTapSeq = 0, uiSecondTapX = 0, uiSecondTapY = 0;
     Menu menu;
     // The pause menu's items (menuIds: the item in each row) and its pages (menuPage): the menu
     // itself, then DISPLAY, GRAPHICS and CONTROLS, and in CONTROLS the keys and buttons
@@ -6903,9 +6913,9 @@ int main(int argc, char** argv)
             section("SCREEN & LAYOUT", Glass::I_MONITOR);
 #if defined(__ANDROID__) && defined(SSR_PC_LAUNCHER)
             picker(M_SECOND_SCREEN, "SECOND SCREEN", Glass::I_SCREENS, Menu::P_SECOND,
-                   { "OFF", "EXTRA TOUCH", "DS SPLIT", "DS SWAPPED", "COMPANION" }, DsDisplayState::Mode(secondDisplay.State()),
+                   { "OFF", "EXTRA TOUCH", "DS SPLIT", "DS SWAPPED", "COMPANION", "MENUS" }, DsDisplayState::Mode(secondDisplay.State()),
                    "What a second display shows, on dual-screen phones and handhelds.",
-                   "DS Split puts the bottom screen on the second display, like a real DS.");
+                   "DS Split puts the bottom screen on the second display, like a real DS. Menus puts Fulldex's own menus there, leaving the game whole on the main screen.");
 #endif
             picker(M_LANGUAGE, "LANGUAGE", Glass::I_GLOBE, Menu::P_NONE, {}, -1,
                    "The language of Fulldex's menus.", "The game's own text comes from your ROM and is not changed here.");
@@ -9750,7 +9760,10 @@ int main(int argc, char** argv)
     // Showing a frame in two steps: drawn (renderFrame), then handed to the screen
     // (presentFrame), which with `ahead` happens at the frame's own time, a while after.
     auto renderFrame = [&](DrawJob& j) {
-        if(DsDisplayState::Mode(secondDisplay.State())==4)
+        // (MENUS: during play the second display shows the Companion, as COMPANION does; an open menu
+        // takes it over, drawn and sent below. It must never fall through to the DS picture.)
+        const int secondMode = DsDisplayState::Mode(secondDisplay.State());
+        if ((secondMode == 4 || secondMode == 5) && !(secondMode == 5 && menu.open))
         {
             const int sw = 960, sh = 720;
             if (secondCanvas.w != sw || secondCanvas.h != sh) { secondCanvas.Resize(sw, sh); secondDrawnTab = -1; }
@@ -9834,6 +9847,11 @@ int main(int argc, char** argv)
             }
             for (size_t i = 0; i < splitBar.px.size(); i++) splitPx[(size_t)SPLIT_W * SPLIT_H + i] = splitBar.px[i] | 0xFF000000u;
             secondDisplay.Submit(splitPx.data(), SPLIT_W, SPLIT_H + SPLIT_BAR);
+        }
+        else if (secondMode == 5)
+        {
+            // (MENUS with a menu open: it is drawn at the display's own size and sent from the overlay
+            // below. Nothing here, and nothing falls through to the DS picture.)
         }
         else secondDisplay.Submit(DsDisplayState::Swapped(secondDisplay.State()) ? j.top : j.bot);
         // (The widened battle picture, from what was grabbed after the frame: made here, beside
@@ -10072,12 +10090,65 @@ int main(int argc, char** argv)
                 overlayTexW = j.outW;
                 overlayTexH = j.outH;
             }
-            if (canvas.Dirty())
+            const bool menusOnSecond = DsDisplayState::Mode(secondDisplay.State()) == 5 && menu.open;
+            if (menusOnSecond)
             {
+                // SECOND SCREEN MENUS: the open menu belongs to the second display, so the game keeps
+                // the whole main screen. It is sent when what it shows changes, at the display's own
+                // size, its transparent parts laid over black.
+                char k[192];
+                snprintf(k, sizeof k, "%d %d %zu %llx %dx%d %dx%d", menuPage, menu.selected, menu.items.size(),
+                         (unsigned long long)canvas.BackdropSig(), canvas.w, canvas.h, menu.drawnX, menu.drawnY);
+                if (uiSecondSentKey != k)
+                {
+                    const int sw = secondDisplay.DisplayWidth(), sh = secondDisplay.DisplayHeight();
+                    if (sw > 0 && sh > 0 && !canvas.px.empty())
+                    {
+                        if (uiSecondCanvas.w != sw || uiSecondCanvas.h != sh)
+                        {
+                            uiSecondCanvas.Resize(sw, sh);
+                            uiSecondPx.assign((size_t)sw * sh, 0xFF000000u);
+                        }
+                        std::vector<int> mapX((size_t)sw);
+                        for (int x = 0; x < sw; x++) mapX[x] = std::min(canvas.w - 1, (int)((long long)x * canvas.w / sw));
+                        for (int y = 0; y < sh; y++)
+                        {
+                            const uint32_t* src = canvas.px.data() + (size_t)std::min(canvas.h - 1, (int)((long long)y * canvas.h / sh)) * canvas.w;
+                            uint32_t* dst = uiSecondPx.data() + (size_t)y * sw;
+                            for (int x = 0; x < sw; x++)
+                            {
+                                const uint32_t o = src[mapX[x]];
+                                const uint32_t a = o >> 24;
+                                if (a == 255) { dst[x] = o; continue; }
+                                if (!a) { dst[x] = 0xFF000000u; continue; }
+                                const uint32_t r = (((o >> 16) & 0xFF) * a) / 255;
+                                const uint32_t g = (((o >> 8) & 0xFF) * a) / 255;
+                                const uint32_t b = ((o & 0xFF) * a) / 255;
+                                dst[x] = 0xFF000000u | (r << 16) | (g << 8) | b;
+                            }
+                        }
+                        secondDisplay.Submit(uiSecondPx.data(), sw, sh);
+                        uiSecondSentKey = k;
+                    }
+                }
+            }
+            else if (canvas.Dirty())
+            {
+                if (!uiSecondSentKey.empty())
+                {
+                    // (The menu has closed: the Companion goes back on that display, so draw it again.)
+                    uiSecondSentKey.clear();
+                    secondDrawnVersion = ~0u;
+                }
                 const SDL_Rect dr = { canvas.x0d, canvas.y0d, canvas.x1d - canvas.x0d, canvas.y1d - canvas.y0d };
                 if (canvasStale) SDL_UpdateTexture(overlayTex, &dr, canvas.px.data() + (size_t)dr.y * j.outW + dr.x, j.outW * 4);
                 canvasStale = false;
                 SDL_RenderCopy(renderer, overlayTex, &dr, &dr);
+            }
+            else if (!uiSecondSentKey.empty())
+            {
+                uiSecondSentKey.clear();
+                secondDrawnVersion = ~0u;
             }
         }
         // In a window, screenshots are read back from the renderer: exactly what is shown.
@@ -10489,6 +10560,35 @@ int main(int argc, char** argv)
                 if(menuPage==PAGE_KEYS&&capturing>=0){const int b=SettingsArt::PromptHit((int)fx,(int)fy);if(b==0)captureEnd();else if(b==1)captureClear();return;}
                 menu.Tap((int)fx,(int)fy,nav,sliderTap);
             };
+            // SECOND SCREEN MENUS: a tap on the second display is either the open menu's own tap
+            // (mapped from the display's pixels back to the menu canvas's) or, with no menu open, a
+            // tab of the Companion Window shown there.
+            if (DsDisplayState::Mode(secondDisplay.State()) == 5)
+            {
+                const int seq = secondDisplay.TapSeq();
+                if (seq != uiSecondTapSeq)
+                {
+                    uiSecondTapSeq = seq;
+                    const int sw = secondDisplay.DisplayWidth(), sh = secondDisplay.DisplayHeight();
+                    uiSecondTapX = secondDisplay.TapX();
+                    uiSecondTapY = secondDisplay.TapY();
+                    if (menu.open)
+                    {
+                        if (sw > 0 && sh > 0 && canvas.w > 0 && canvas.h > 0)
+                            menuTap((float)uiSecondTapX * canvas.w / sw, (float)uiSecondTapY * canvas.h / sh);
+                    }
+                    else if (sw > 0 && sh > 0 && secondCanvas.w > 0 && secondCanvas.h > 0)
+                    {
+                        // (The Companion's tabs, in its own 960x720 picture.)
+                        const int x = (int)((long long)uiSecondTapX * secondCanvas.w / sw);
+                        const int y = (int)((long long)uiSecondTapY * secondCanvas.h / sh);
+                        for (int i = 0; i < 6; i++)
+                            if (x >= secondTabRects[i][0] && x < secondTabRects[i][0] + secondTabRects[i][2] &&
+                                y >= secondTabRects[i][1] && y < secondTabRects[i][1] + secondTabRects[i][3])
+                            { liveTab = i; liveTabBeforeBattle = -1; }
+                    }
+                }
+            }
             while (SDL_PollEvent(&ev))
             {
                 menuEvents++; // (the pause menu is drawn again after any input: see menuKeep)
@@ -11922,7 +12022,7 @@ int main(int argc, char** argv)
             case M_CDEX_FILTER:companionDexFilter=(companionDexFilter+(dir<0?2:1))%3;break;
             case M_CDEX_TYPE:{int n=0;for(int t=0;t<18;t++)if(CompanionTypes::Valid(t))n++;companionDexType=(companionDexType+(dir<0?n:1))%(n+1);}break;
             case M_SECOND_SCREEN:
-                secondDisplay.SetMode((DsDisplayState::Mode(secondDisplay.State()) + (dir < 0 ? 4 : 1)) % 5);
+                secondDisplay.SetMode((DsDisplayState::Mode(secondDisplay.State()) + (dir < 0 ? 5 : 1)) % 6);
                 break;
             case M_MATCHUPS:
                 goPage(PAGE_MATCHUPS, M_TYPE1);

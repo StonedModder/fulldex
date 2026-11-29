@@ -9,7 +9,7 @@ constexpr uint64_t AcceptingFrames = 1ULL << 33;
 inline int Mode(uint64_t state) { return (state >> 28) & 7; }
 inline const char* ModeName(int mode)
 {
-    return mode == 4 ? "COMPANION" : mode == 3 ? "DS SWAPPED" : mode == 2 ? "DS SPLIT" : mode == 1 ? "EXTRA TOUCH" : "OFF";
+    return mode == 5 ? "MENUS" : mode == 4 ? "COMPANION" : mode == 3 ? "DS SWAPPED" : mode == 2 ? "DS SPLIT" : mode == 1 ? "EXTRA TOUCH" : "OFF";
 }
 inline bool Physical(uint64_t state) { return (state & Ready) && (Mode(state) == 2 || Mode(state) == 3); }
 inline bool Swapped(uint64_t state) { return (state & Ready) && Mode(state) == 3; }
@@ -144,6 +144,9 @@ class AndroidSecondScreen
     jintArray frame = nullptr;
     jmethodID stateMethod = nullptr, modeMethod = nullptr, runningMethod = nullptr, frameMethod = nullptr;
     jmethodID surfaceMethod = nullptr, serialMethod = nullptr, shownMethod = nullptr;
+    // MENUS (a Java side that has them): the second display's own size and its taps.
+    jmethodID displayWMethod = nullptr, displayHMethod = nullptr;
+    jmethodID tapSeqMethod = nullptr, tapXMethod = nullptr, tapYMethod = nullptr;
     bool running = false;
     int framePixels=256*192;
     SecondScreenPainter painter;
@@ -209,6 +212,13 @@ public:
         if (!Failed()) serialMethod = env->GetStaticMethodID(activity, "secondScreenSurfaceSerial", "()I");
         if (serialMethod && !Failed()) shownMethod = env->GetStaticMethodID(activity, "secondScreenShown", "(III)V");
         if (!shownMethod || Failed()) surfaceMethod = serialMethod = shownMethod = nullptr;
+        // (MENUS: a Java side without these simply has no second-screen menu.)
+        displayWMethod = env->GetStaticMethodID(activity, "secondScreenDisplayWidth", "()I");
+        if (!Failed()) displayHMethod = env->GetStaticMethodID(activity, "secondScreenDisplayHeight", "()I");
+        if (!Failed()) tapSeqMethod = env->GetStaticMethodID(activity, "secondScreenTapSeq", "()I");
+        if (!Failed()) tapXMethod = env->GetStaticMethodID(activity, "secondScreenTapX", "()I");
+        if (!Failed()) tapYMethod = env->GetStaticMethodID(activity, "secondScreenTapY", "()I");
+        if (!tapYMethod || Failed()) displayWMethod = displayHMethod = tapSeqMethod = tapXMethod = tapYMethod = nullptr;
         jintArray localFrame = env->NewIntArray(256 * 192);
         if (Failed() || !localFrame) return;
         frame = (jintArray)env->NewGlobalRef(localFrame);
@@ -242,9 +252,16 @@ public:
         env->CallStaticVoidMethod(activity, modeMethod, (jint)mode);
         Failed();
     }
+    // MENUS: the second display's own size (0 when it is not known), so the menu is drawn at it.
+    int DisplayWidth() { return running && displayWMethod ? (int)env->CallStaticIntMethod(activity, displayWMethod) : 0; }
+    int DisplayHeight() { return running && displayHMethod ? (int)env->CallStaticIntMethod(activity, displayHMethod) : 0; }
+    // MENUS: taps on the second screen. The sequence number changes with each one.
+    int TapSeq() { return running && tapSeqMethod ? (int)env->CallStaticIntMethod(activity, tapSeqMethod) : 0; }
+    int TapX() { return running && tapXMethod ? (int)env->CallStaticIntMethod(activity, tapXMethod) : 0; }
+    int TapY() { return running && tapYMethod ? (int)env->CallStaticIntMethod(activity, tapYMethod) : 0; }
     void Submit(const uint32_t* pixels,int width=256,int height=192)
     {
-        if (!running || !pixels || width<=0 || height<=0 || width>1024 || height>768 || !(State() & DsDisplayState::AcceptingFrames)) return;
+        if (!running || !pixels || width<=0 || height<=0 || width>4096 || height>4096 || !(State() & DsDisplayState::AcceptingFrames)) return;
         if (ToSurface(pixels, width, height)) return;
         const int count=width*height;
         if(count!=framePixels)
@@ -271,5 +288,10 @@ public:
     uint64_t State() { return 0; }
     void SetMode(int) {}
     void Submit(const uint32_t*,int=256,int=192) {}
+    int DisplayWidth() { return 0; }
+    int DisplayHeight() { return 0; }
+    int TapSeq() { return 0; }
+    int TapX() { return 0; }
+    int TapY() { return 0; }
 };
 #endif

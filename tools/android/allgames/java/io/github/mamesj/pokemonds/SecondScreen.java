@@ -27,15 +27,25 @@ import android.view.WindowManager;
 // input snapshot. The older path (a bounded latest-frame mailbox drawn here) is kept for a game that
 // does not take the surface. No game or save data is stored here.
 final class SecondScreen implements DisplayManager.DisplayListener {
-    static final int OFF = 0, MERGED_TOUCH = 1, PHYSICAL_DS = 2, SWAPPED_DS = 3, COMPANION = 4;
+    static final int OFF = 0, MERGED_TOUCH = 1, PHYSICAL_DS = 2, SWAPPED_DS = 3, COMPANION = 4, MENUS = 5;
     private final GameActivity host;
     private final DisplayManager displays;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final Object pixelsLock = new Object();
     private int[] pixels = new int[256 * 192];
     private volatile int sourceWidth=256,sourceHeight=192;
+    // (The Java fallback's own picture: the size of the frame the game put in `pixels`, which is not
+    // always the size touches are worked out for. On MENUS the display shows a menu much larger than
+    // the DS's 256x192, and reading the menu's size here overran the array.)
+    private volatile int frameWidth=256,frameHeight=192;
     private volatile int mode;
     private volatile int touch;
+    // MENUS: the second screen shows Fulldex's own menus (the pause menu, the settings pages, the
+    // launcher's setup). Its taps are the menu's, in the display's own pixels, not the DS's 256x192
+    // touch grid. A tap is latched (a sequence number and where it was), so a quick one between two
+    // frames is never missed.
+    private volatile int uiTapSeq, uiTapX, uiTapY;
+    private volatile int displayWidth, displayHeight;
     private volatile boolean ready, haveFrame;
     private volatile ScreenView view;
     private volatile Surface surface;
@@ -49,13 +59,20 @@ final class SecondScreen implements DisplayManager.DisplayListener {
         this.host = host;
         displays = (DisplayManager) host.getSystemService(GameActivity.DISPLAY_SERVICE);
         mode = host.getSharedPreferences("settings", 0).getInt("ds_second_screen", OFF);
-        if (mode < OFF || mode > COMPANION) mode = OFF;
+        if (mode < OFF || mode > MENUS) mode = OFF;
         if (displays != null) displays.registerDisplayListener(this, ui);
     }
     int mode() { return mode; }
     long state() { return ((long) mode << 28) | (ready ? 1L << 32 : 0) | (view != null ? 1L << 33 : 0) | touch; }
     Surface surface() { return surface; }
     int surfaceSerial() { return surfaceSerial; }
+    // MENUS: the second display's own size, for the menu drawn there (0 until the display is known).
+    int displayWidth() { return displayWidth; }
+    int displayHeight() { return displayHeight; }
+    // MENUS: the tap latched on the second screen, in the display's own pixels.
+    int uiTapSeq() { return uiTapSeq; }
+    int uiTapX() { return uiTapX; }
+    int uiTapY() { return uiTapY; }
     // The game has put a picture on this surface (its serial), of this size: touches are worked out for it.
     void shown(int serial, int width, int height) {
         if (serial != surfaceSerial || width < 1 || height < 1) return;
@@ -68,7 +85,7 @@ final class SecondScreen implements DisplayManager.DisplayListener {
     }
     void setMode(int next) {
         touch=0;
-        mode = Math.max(OFF, Math.min(COMPANION, next));
+        mode = Math.max(OFF, Math.min(MENUS, next));
         ui.post(() -> {
             if (closed) return;
             host.getSharedPreferences("settings", 0).edit().putInt("ds_second_screen", mode).apply();
@@ -91,6 +108,7 @@ final class SecondScreen implements DisplayManager.DisplayListener {
             if (target != view) return;
             if(pixels.length!=frame.length)pixels=new int[frame.length];
             sourceWidth=width;sourceHeight=height;
+            frameWidth=width;frameHeight=height;
             System.arraycopy(frame, 0, pixels, 0, pixels.length);
             haveFrame = true;
         }
@@ -132,6 +150,10 @@ final class SecondScreen implements DisplayManager.DisplayListener {
     private void sync() {
         Display target = !closed && running && resumed && mode != OFF ? target() : null;
         if (target == null) { dismiss(); return; }
+        // MENUS draws at the display's own size, so the writing is sharp and the layout uses it all.
+        android.graphics.Point size = new android.graphics.Point();
+        target.getRealSize(size);
+        if (size.x > 0 && size.y > 0) { displayWidth = size.x; displayHeight = size.y; }
         if (presentation != null && presentation.isShowing()
             && presentation.getDisplay().getDisplayId() == target.getDisplayId()) return;
         dismiss();
@@ -204,9 +226,14 @@ final class SecondScreen implements DisplayManager.DisplayListener {
             super.onDraw(canvas);
             // (The game draws into the surface: nothing over it here, so it shows through.)
             if (surface != null && shownSerial == surfaceSerial) return;
+            // (MENUS: the display's menu is drawn by the game straight into the surface; there is no
+            // Java copy of it to show, and the DS-sized `pixels` must never be read at its size.)
+            if (mode == MENUS) { canvas.drawColor(Color.BLACK); return; }
             int width,height;
             synchronized (pixelsLock) {
-                width=sourceWidth;height=sourceHeight;
+                width=frameWidth;height=frameHeight;
+                // (A frame larger than the array is one the game sent another way: nothing to draw.)
+                if (width<1||height<1||pixels.length<width*height) return;
                 if(bitmap.getWidth()!=width||bitmap.getHeight()!=height)bitmap=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);
                 bitmap.setPixels(pixels,0,width,0,0,width,height);
             }
@@ -217,6 +244,15 @@ final class SecondScreen implements DisplayManager.DisplayListener {
             ready = this == view && haveFrame;
         }
         @Override public boolean onTouchEvent(MotionEvent event) {
+            if (mode == MENUS) {
+                // (The menus' own tap: the display's pixels, latched for the next frame to take.)
+                if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                    uiTapX = (int) event.getX();
+                    uiTapY = (int) event.getY();
+                    uiTapSeq++;
+                }
+                return true;
+            }
             if (mode == SWAPPED_DS) { touch = 0; pointer = -1; return true; }
             int action = event.getActionMasked();
             if (action == MotionEvent.ACTION_DOWN) pointer = event.getPointerId(0);

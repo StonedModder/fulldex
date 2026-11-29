@@ -450,6 +450,28 @@ public class GameActivity extends SDLActivity {
         GameActivity activity = self;
         if (activity != null && activity.secondScreen != null) activity.secondScreen.shown(serial,width,height);
     }
+    // MENUS: the second display's own size (the menu is drawn at it, so the writing is sharp), and
+    // the taps on it, in its pixels. 0 until the display is known.
+    public static int secondScreenDisplayWidth() {
+        GameActivity activity = self;
+        return activity == null || activity.secondScreen == null ? 0 : activity.secondScreen.displayWidth();
+    }
+    public static int secondScreenDisplayHeight() {
+        GameActivity activity = self;
+        return activity == null || activity.secondScreen == null ? 0 : activity.secondScreen.displayHeight();
+    }
+    public static int secondScreenTapSeq() {
+        GameActivity activity = self;
+        return activity == null || activity.secondScreen == null ? 0 : activity.secondScreen.uiTapSeq();
+    }
+    public static int secondScreenTapX() {
+        GameActivity activity = self;
+        return activity == null || activity.secondScreen == null ? 0 : activity.secondScreen.uiTapX();
+    }
+    public static int secondScreenTapY() {
+        GameActivity activity = self;
+        return activity == null || activity.secondScreen == null ? 0 : activity.secondScreen.uiTapY();
+    }
 
     @Override
     protected void onDestroy() {

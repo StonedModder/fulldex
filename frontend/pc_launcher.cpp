@@ -1291,6 +1291,28 @@ int PickGame(Folders& fo, std::vector<Launcher::Game>& games, int selected, bool
     // Held directions repeat, as on the Switch.
     int held = 0, heldDir = 0;
     Uint32 lastScan = SDL_GetTicks();
+    // (What the ROM folder looked like at the last scan: its timestamp and its subfolders'. FindGames
+    // walks everything under it, so it only runs when this says something changed.)
+    uint64_t lastScanStamp = 0;
+    // A cheap stand-in for "the ROM folder changed": the timestamps of the folder itself and of the
+    // folders directly inside it, without walking the tree. On a big library FindGames took long
+    // enough that running it every few seconds made the whole launcher stutter.
+    auto folderStamp = [](const std::string& root) -> uint64_t {
+        namespace fs = std::filesystem;
+        std::error_code e;
+        uint64_t h = 1469598103934665603ull;
+        auto add = [&](const fs::path& p) {
+            const auto t = fs::last_write_time(p, e);
+            if (e) { e.clear(); return; }
+            h = (h ^ (uint64_t)t.time_since_epoch().count()) * 1099511628211ull;
+        };
+        add(fs::u8path(root));
+        int n = 0;
+        for (fs::directory_iterator it(fs::u8path(root), fs::directory_options::skip_permission_denied, e), end;
+             !e && it != end && n < 256; it.increment(e), n++)
+            if (it->is_directory(e)) add(it->path());
+        return h;
+    };
     bool quit = false, appBackgrounded = false;
     // The settings page (Launcher::SettingsPage): H, F1 or a controller's Y; Esc or B back.
     // (Touch: a finger pressed at downY, dragged far enough to scroll the page.)
@@ -3530,10 +3552,16 @@ int PickGame(Folders& fo, std::vector<Launcher::Game>& games, int selected, bool
         }
 
 #endif
-        // ROMs put in the folder (or taken out) show up by themselves.
-        if (SDL_GetTicks() - lastScan > 5000)
+        // ROMs put in the folder (or taken out) show up by themselves. FindGames walks the whole
+        // folder and its subfolders, so it runs only when the folder's own timestamps say something
+        // changed: doing it every few seconds made the launcher stutter on a big library.
+        if (SDL_GetTicks() - lastScan > 2000)
         {
             lastScan = SDL_GetTicks();
+            const uint64_t stamp = folderStamp(fo.roms);
+            if (stamp != lastScanStamp)
+            {
+            lastScanStamp = stamp;
             const std::string current = selected < 0 || selected >= (int)games.size() ? std::string() : games[selected].rom;
             games = FindGames(fo, artCache);
             Launcher::BuildRomList(games, fo.settings);
@@ -3542,6 +3570,7 @@ int PickGame(Folders& fo, std::vector<Launcher::Game>& games, int selected, bool
             for (size_t i = 0; i < games.size(); i++)
                 if (games[i].rom == current) selected = (int)i;
             if (selected < 0 || view().SpotOf(selected) < 0) selected = Launcher::FirstIn(view());
+            }
         }
 
         if (appBackgrounded) { gridMotion.Stop(); SDL_Delay(50); continue; }
